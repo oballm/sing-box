@@ -84,6 +84,8 @@ func (l *Listener) ListenTCP() (net.Listener, error) {
 	if followInterface != nil {
 		followInterface(tcpListener.(syscall.Conn))
 	}
+	// Wrap after followInterface: it needs the raw listener's syscall.Conn.
+	tcpListener = newTrackingListener(tcpListener)
 	l.logger.Info("tcp server started at ", tcpListener.Addr())
 	l.tcpListener = tcpListener
 	return tcpListener, err
