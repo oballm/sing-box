@@ -14,8 +14,8 @@ func (h *Inbound) UpdateUsers(users []option.SnellUser) error {
 	h.userMu.Lock()
 	defer h.userMu.Unlock()
 	oldNameMap, oldIDByName, oldNextUserID := h.userNameMap, h.userIDByName, h.nextUserID
-	userList, keyList := h.assignUserIDs(users)
-	err := h.multiService.UpdateUsers(userList, keyList)
+	userList, keyList, pskList := h.assignUserIDs(users)
+	err := updateUsers(h.multiService, userList, keyList, pskList)
 	if err != nil {
 		// The service kept the old users; keep the matching names.
 		h.userNameMap, h.userIDByName, h.nextUserID = oldNameMap, oldIDByName, oldNextUserID
@@ -29,9 +29,10 @@ func (h *Inbound) UpdateUsers(users []option.SnellUser) error {
 // list index before, which shifts on any removal and moves traffic between
 // users. Must be serialized via h.userMu (or called before the inbound is
 // shared).
-func (h *Inbound) assignUserIDs(users []option.SnellUser) ([]int, [][]byte) {
+func (h *Inbound) assignUserIDs(users []option.SnellUser) ([]int, [][]byte, [][]byte) {
 	userList := make([]int, 0, len(users))
 	keyList := make([][]byte, 0, len(users))
+	pskList := make([][]byte, 0, len(users))
 	newNameMap := make(map[int]string, len(users))
 	newIDByName := make(map[string]int, len(users))
 	for _, user := range users {
@@ -42,6 +43,7 @@ func (h *Inbound) assignUserIDs(users []option.SnellUser) ([]int, [][]byte) {
 		}
 		userList = append(userList, id)
 		keyList = append(keyList, []byte(user.UserKey))
+		pskList = append(pskList, []byte(user.PSK))
 		if user.Name != "" {
 			newNameMap[id] = user.Name
 			newIDByName[user.Name] = id
@@ -49,5 +51,5 @@ func (h *Inbound) assignUserIDs(users []option.SnellUser) ([]int, [][]byte) {
 	}
 	h.userNameMap = newNameMap
 	h.userIDByName = newIDByName
-	return userList, keyList
+	return userList, keyList, pskList
 }

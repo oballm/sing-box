@@ -14,7 +14,7 @@ func TestAssignUserIDsStable(t *testing.T) {
 		for i, name := range names {
 			users[i] = option.SnellUser{Name: name, UserKey: "key-" + name}
 		}
-		ids, _ := h.assignUserIDs(users)
+		ids, _, _ := h.assignUserIDs(users)
 		return ids
 	}, func() (map[int]string, map[string]int) { return h.userNameMap, h.userIDByName })
 }
