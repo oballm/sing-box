@@ -52,6 +52,26 @@ type multiUserService interface {
 	UpdateUsers(users []int, userKeys [][]byte) error
 }
 
+// pskUserService is implemented by the snellv6 multi-user service: users may
+// also log in with a PSK of their own.
+type pskUserService interface {
+	UpdateUserSet(users []int, userKeys [][]byte, psks [][]byte) error
+}
+
+// updateUsers hands the users to the service; a user's own PSK needs
+// version 6.
+func updateUsers(service multiUserService, users []int, keys [][]byte, psks [][]byte) error {
+	if pskService, ok := service.(pskUserService); ok {
+		return pskService.UpdateUserSet(users, keys, psks)
+	}
+	for _, psk := range psks {
+		if len(psk) > 0 {
+			return E.New("snell: per-user psk needs version 6")
+		}
+	}
+	return service.UpdateUsers(users, keys)
+}
+
 func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.SnellInboundOptions) (adapter.Inbound, error) {
 	inbound := &Inbound{
 		Adapter:      inbound.NewAdapter(C.TypeSnell, tag),
@@ -60,7 +80,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 		userNameMap:  make(map[int]string),
 		userIDByName: make(map[string]int),
 	}
-	userList, keyList := inbound.assignUserIDs(options.Users)
+	userList, keyList, pskList := inbound.assignUserIDs(options.Users)
 	var err error
 	switch options.Version {
 	case 5:
@@ -80,7 +100,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 			if err != nil {
 				return nil, err
 			}
-			err = service.UpdateUsers(userList, keyList)
+			err = updateUsers(service, userList, keyList, pskList)
 			inbound.service = service
 			inbound.multiService = service
 		} else {
@@ -103,7 +123,7 @@ func NewInbound(ctx context.Context, router adapter.Router, logger log.ContextLo
 			if err != nil {
 				return nil, err
 			}
-			err = service.UpdateUsers(userList, keyList)
+			err = updateUsers(service, userList, keyList, pskList)
 			inbound.service = service
 			inbound.multiService = service
 		} else {

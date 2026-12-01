@@ -135,6 +135,10 @@ type SnellObfsServerOptions struct {
 type SnellUser struct {
 	Name    string `json:"name,omitempty"`
 	UserKey string `json:"userkey"`
+	// PSK is the user's own PSK (version 6 default mode), for clients with
+	// a single PSK setting such as Surge and mihomo. A user has a user key,
+	// a PSK, or both.
+	PSK string `json:"psk,omitempty"`
 }
 
 type SnellObfsClientOptions struct {
