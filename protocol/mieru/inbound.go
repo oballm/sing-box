@@ -2,11 +2,14 @@ package mieru
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"sync"
+	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/adapter/inbound"
@@ -27,6 +30,7 @@ import (
 	mieruserver "github.com/enfein/mieru/v3/apis/server"
 	mierutp "github.com/enfein/mieru/v3/apis/trafficpattern"
 	mierupb "github.com/enfein/mieru/v3/pkg/appctl/appctlpb"
+	mierustderror "github.com/enfein/mieru/v3/pkg/stderror"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -146,7 +150,7 @@ func (h *Inbound) handleConnection(conn net.Conn, request *mierumodel.Request) {
 
 	// Parse source address.
 	if remoteAddr := conn.RemoteAddr(); remoteAddr != nil {
-		metadata.Source = M.SocksaddrFromNet(remoteAddr)
+		metadata.Source = M.SocksaddrFromNet(remoteAddr).Unwrap()
 	}
 
 	// Parse destination from request.
@@ -192,6 +196,7 @@ func (h *Inbound) handleUDP(ctx context.Context, conn net.Conn, metadata adapter
 	pc := mierucommon.NewPacketOverStreamTunnel(conn)
 	packetConn := &mieruPacketConn{
 		PacketConn:  pc,
+		conn:        conn,
 		destination: metadata.Destination,
 	}
 	h.router.RoutePacketConnectionEx(ctx, packetConn, metadata, nil)
@@ -200,18 +205,54 @@ func (h *Inbound) handleUDP(ctx context.Context, conn net.Conn, metadata adapter
 // mieruPacketConn wraps mieru's PacketConn to implement N.PacketConn
 type mieruPacketConn struct {
 	net.PacketConn
+	conn        net.Conn // the stream under PacketConn, read directly by ReadPacket
 	destination M.Socksaddr
 }
 
 var _ N.PacketConn = (*mieruPacketConn)(nil)
 
-// ReadPacket parses the SOCKS5 UDP header and returns the destination address.
+// ReadPacket reads one packet in mieru's packet-over-stream framing
+// (0x00, 2-byte big-endian length, the packet, 0xff), parses its SOCKS5
+// UDP header and returns the destination address.
+//
+// A read deadline only bounds the wait for a packet to start. Once its
+// first byte is in, the rest is read without one: giving up halfway would
+// leave the stream in the middle of a packet. And a mieru session reports
+// a passed deadline with its own error, which sing-box does not take for a
+// timeout, so it is returned as os.ErrDeadlineExceeded: the route's sniff
+// waits 300ms for more of a fragmented QUIC ClientHello and treats any
+// other error as fatal to the association.
 func (c *mieruPacketConn) ReadPacket(buffer *buf.Buffer) (destination M.Socksaddr, err error) {
-	n, _, err := c.PacketConn.ReadFrom(buffer.FreeBytes())
-	if err != nil {
+	var head [3]byte
+	if _, err = io.ReadFull(c.conn, head[:1]); err != nil {
+		if mierustderror.IsTimeout(err) {
+			err = os.ErrDeadlineExceeded
+		}
 		return M.Socksaddr{}, err
 	}
-	buffer.Truncate(n)
+	if head[0] != 0x00 {
+		return M.Socksaddr{}, E.New("mieru packet prefix ", head[0], " is not 0")
+	}
+	if err = c.conn.SetReadDeadline(time.Time{}); err != nil {
+		return M.Socksaddr{}, err
+	}
+	if _, err = io.ReadFull(c.conn, head[1:3]); err != nil {
+		return M.Socksaddr{}, err
+	}
+	length := int(binary.BigEndian.Uint16(head[1:3]))
+	if length > buffer.FreeLen() {
+		return M.Socksaddr{}, io.ErrShortBuffer
+	}
+	if _, err = io.ReadFull(c.conn, buffer.FreeBytes()[:length]); err != nil {
+		return M.Socksaddr{}, err
+	}
+	buffer.Truncate(length)
+	if _, err = io.ReadFull(c.conn, head[:1]); err != nil {
+		return M.Socksaddr{}, err
+	}
+	if head[0] != 0xff {
+		return M.Socksaddr{}, E.New("mieru packet suffix ", head[0], " is not 0xff")
+	}
 	if buffer.Len() < 3 {
 		return M.Socksaddr{}, io.ErrShortBuffer
 	}
